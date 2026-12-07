@@ -1,0 +1,8 @@
+# Aplikasi (Streamlit Community Cloud / laptop). Python >= 3.10.
+# Pakai SATU paket OpenCV saja (jangan pasang opencv-python bersamaan).
+streamlit>=1.30
+opencv-contrib-python-headless>=4.7
+numpy
+pandas
+pillow
+onnxruntime
