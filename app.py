@@ -2,6 +2,7 @@
 Foto diproses di memori dan tidak ditulis ke disk. Data hanya hidup selama sesi; ekspor CSV setelah sesi.
 Belum ada: login, SQLite, admin katalog (lihat README)."""
 import io
+import time
 import os
 
 import cv2
@@ -129,7 +130,10 @@ with tab2:
                     st.session_state.asli[fid] = "Berkas bukan gambar yang valid."
                 else:
                     try:
-                        st.session_state.asli[fid] = proses_foto(citra, jenjang, soal, pengenal)
+                        t0 = time.perf_counter()
+                        hasil_baru = proses_foto(citra, jenjang, soal, pengenal)
+                        hasil_baru.detik = time.perf_counter() - t0
+                        st.session_state.asli[fid] = hasil_baru
                     except FotoDitolak as e:
                         st.session_state.asli[fid] = str(e)
             hasil = st.session_state.asli[fid]
@@ -139,6 +143,10 @@ with tab2:
                     continue
                 for p in hasil.peringatan:
                     st.warning(p)
+                detik = getattr(hasil, "detik", None)
+                if detik is not None:
+                    st.caption(f"Waktu proses lembar ini: {detik:.2f} detik "
+                               f"(target proposal ≤ 10 detik) - {'memenuhi' if detik <= 10 else 'belum memenuhi'}")
                 if (hasil.df["status"] != "otomatis").mean() >= 0.8:
                     st.error(f"Hampir semua soal tidak terbaca yakin. Kemungkinan pengaturan di panel kiri "
                              f"(jenjang {jenjang}, {n} soal, seed {seed}) tidak cocok dengan lembar ini, "
