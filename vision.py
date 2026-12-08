@@ -13,6 +13,13 @@ MIN_KOMPONEN = 40         # piksel; komponen lebih kecil dianggap derau
 MARGIN = 14               # px dibuang di tepi kotak agar garis cetak tidak ikut
 AMBANG_BLUR = 30.0        # variansi Laplacian; BELUM dikalibrasi, hanya dipakai untuk peringatan
 
+# --- goresan tipis / samar (pensil tipis, foto terkompresi). Nilai awal, disetel pada SATU penulis;
+# --- BELUM tervalidasi pada data yang lebih banyak (lihat README bagian "Goresan samar").
+KONTRAS_SAMAR = 32.0      # selisih abu: latar - tinta tergelap (persentil 10). Di bawah ini = samar -> perlu dicek guru
+PIKSEL_SAMAR_KOSONG = 60  # kotak tampak kosong, tetapi >= sekian piksel lebih gelap >= 10 tingkat dari latar -> perlu dicek
+TEBAL_TARGET = 2.8        # lebar goresan sasaran di ruang 28x28 (MNIST sekitar 2-3 px)
+TEBAL_MIN = 2.2           # goresan lebih tipis dari ini ditebalkan sebelum masuk CNN
+
 
 class FotoDitolak(Exception):
     """Foto tidak layak diproses; pesan berisi alasan untuk guru."""
@@ -91,12 +98,66 @@ def ke_28x28(bersih):
     return kanvas
 
 
+def ukur_tebal(bersih):
+    """Perkiraan lebar goresan (px) dari punggung transformasi jarak."""
+    dt = cv2.distanceTransform(bersih, cv2.DIST_L2, 3)
+    punggung = (dt >= cv2.dilate(dt, np.ones((3, 3), np.uint8))) & (dt >= 1)
+    if not punggung.any():
+        return 0.0
+    return float(2 * np.median(dt[punggung]) - 1)
+
+
+def tebalkan(bersih):
+    """Tebalkan goresan yang terlalu tipis supaya mendekati gaya MNIST setelah diperkecil ke 28x28.
+    Goresan yang sudah cukup tebal tidak diubah."""
+    ys, xs = np.nonzero(bersih)
+    if len(ys) == 0:
+        return bersih
+    sisi = max(ys.max() - ys.min() + 1, xs.max() - xs.min() + 1)
+    s = 20.0 / sisi
+    lebar = ukur_tebal(bersih)
+    if lebar * s >= TEBAL_MIN:
+        return bersih
+    k = min(4, int(np.ceil((TEBAL_TARGET / s - lebar) / 2)))
+    if k < 1:
+        return bersih
+    return cv2.dilate(bersih, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1)))
+
+
+def _separuh(abu):
+    """Ukur pada resolusi separuh agar nilai ambang tidak bergantung pada ketajaman piksel tunggal."""
+    kecil = cv2.resize(abu, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+    return cv2.resize(kecil, (abu.shape[1], abu.shape[0]), interpolation=cv2.INTER_CUBIC)
+
+
+def kontras_tinta(abu, bersih):
+    """Selisih abu antara latar (median) dan tinta tergelap (persentil 10 piksel tinta). Kecil = goresan samar."""
+    if not bersih.any() or bersih.all():
+        return 0.0
+    a = _separuh(abu)
+    return float(np.median(a[bersih == 0]) - np.percentile(a[bersih > 0], 10))
+
+
+def piksel_samar(abu):
+    """Jumlah piksel yang lebih gelap >= 10 tingkat dari latar lokal (penutupan morfologi).
+    Kotak yang benar-benar kosong hampir selalu bernilai 0."""
+    a = _separuh(abu)
+    latar = cv2.morphologyEx(a, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
+    dalam = (latar.astype(np.int16) - a.astype(np.int16))[6:-6, 6:-6]
+    return int(np.count_nonzero(dalam >= 10))
+
+
 def siapkan_kotak(rapi, biner, rect):
-    """-> (citra 28x28 atau None bila kosong, rasio tinta, potongan abu untuk ditampilkan ke guru)."""
+    """-> (citra 28x28 atau None bila kosong, rasio tinta, potongan abu untuk guru, catatan).
+    catatan: ''            = normal
+             'samar'       = ada tulisan tetapi goresan samar: jangan dinilai otomatis
+             'ragu_kosong' = tampak kosong, tetapi ada goresan sangat samar: jangan dianggap tidak dijawab"""
     x, y, w, h = rect
     sl = (slice(y + MARGIN, y + h - MARGIN), slice(x + MARGIN, x + w - MARGIN))
+    abu = rapi[sl]
     bersih = bersihkan(biner[sl])
     tinta = float(np.count_nonzero(bersih)) / bersih.size
     if tinta < AMBANG_TINTA:
-        return None, tinta, rapi[sl]
-    return ke_28x28(bersih), tinta, rapi[sl]
+        return None, tinta, abu, ("ragu_kosong" if piksel_samar(abu) >= PIKSEL_SAMAR_KOSONG else "")
+    catatan = "samar" if kontras_tinta(abu, bersih) < KONTRAS_SAMAR else ""
+    return ke_28x28(tebalkan(bersih)), tinta, abu, catatan

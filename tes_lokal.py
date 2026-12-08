@@ -67,7 +67,7 @@ class PengenalPengganti:
         for ch in LABEL:
             kanvas = np.full((2970, 2100), 255, np.uint8)
             tulis(kanvas, rect, ch)
-            c, _, _ = siapkan_kotak(kanvas, binarisasi(kanvas), rect)
+            c = siapkan_kotak(kanvas, binarisasi(kanvas), rect)[0]
             self.proto.append(c.astype(np.float32).ravel())
         self.proto = np.stack(self.proto)
 

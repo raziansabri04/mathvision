@@ -15,6 +15,7 @@ from pipeline import Pengenal, proses_foto
 from template import MAKS_SOAL, buat_soal, render_lembar, simpan_pdf, teks_soal
 from vision import AMBANG_KEYAKINAN, FotoDitolak
 
+UKURAN_MIN_BYTE = 150_000   # foto kamera asli jauh lebih besar; di bawah ini hampir pasti terkompresi (mis. WhatsApp)
 LABEL_BELUM = "Belum dikonfirmasi"
 LABEL_LAINNYA = "Lainnya (di luar katalog)"
 
@@ -88,11 +89,12 @@ with tab1:
             st.markdown(
                 "1. **Cetak** PDF pada kertas A4, skala **100%** (bukan *fit to page*). "
                 "Atau pakai PNG dan isi di komputer.\n"
-                "2. Tulis **satu angka per kotak** dengan pena/pensil gelap, jangan menyentuh garis kotak"
+                "2. Tulis **satu angka per kotak** dengan pena atau pensil **gelap (2B atau lebih pekat)**, "
+                "tekan cukup kuat, jangan menyentuh garis kotak"
                 + (". Kotak pertama khusus tanda minus." if jenjang == "SMP" else ".") + "\n"
                 "3. Isi **kode siswa** (4 digit) di bagian atas.\n"
                 "4. Foto tegak lurus, cahaya merata, **keempat penanda sudut** terlihat utuh.\n"
-                "5. Unggah di tab **2. Nilai foto**.")
+                "5. Unggah foto **asli dari kamera** di tab **2. Nilai foto** (jangan kirim lewat WhatsApp dulu).")
         st.markdown("##### Kunci jawaban")
         kunci_df = pd.DataFrame([{"No": s["no"], "Soal": teks_soal(s["a"], s["op"], s["b"]).rstrip(" ="),
                                   "Kunci": s["kunci"]} for s in soal])
@@ -110,6 +112,7 @@ def _nama_pola(k):
 
 
 final = {}
+tanpa_kode = []
 with tab2:
     if not os.path.exists("cnn.onnx"):
         st.error("Berkas cnn.onnx belum ada. Jalankan `python train.py` dulu (lihat README).")
@@ -118,6 +121,8 @@ with tab2:
         st.session_state.setdefault("asli", {})
         st.caption(f"Pengaturan aktif: jenjang **{jenjang}**, **{n}** soal, seed **{seed}**. "
                    "Harus sama dengan pengaturan saat lembar dibuat.")
+        st.caption("Unggah foto **asli dari kamera/galeri**. Jangan lewat WhatsApp: gambar dikompres dan goresan "
+                   "tipis hilang. Tulis dengan pena atau pensil **gelap (2B atau lebih pekat)**.")
         files = st.file_uploader("Foto lembar jawaban (JPG/PNG, satu lembar per foto)", type=["jpg", "jpeg", "png"],
                                  accept_multiple_files=True)
         if not files:
@@ -143,6 +148,10 @@ with tab2:
                     continue
                 for p in hasil.peringatan:
                     st.warning(p)
+                if f.size < UKURAN_MIN_BYTE:
+                    st.warning(f"Ukuran berkas hanya {f.size / 1024:.0f} KB: kemungkinan sudah dikompres "
+                               "(mis. dikirim lewat WhatsApp) sehingga goresan tipis hilang. "
+                               "Unggah foto asli dari kamera.")
                 detik = getattr(hasil, "detik", None)
                 if detik is not None:
                     st.caption(f"Waktu proses lembar ini: {detik:.2f} detik "
@@ -153,6 +162,8 @@ with tab2:
                              "atau foto kurang jelas. Periksa pengaturan, lalu coba lagi.")
                 if hasil.kode is None:
                     st.info("Kode siswa tidak terbaca otomatis. Isi manual (lihat potongan kotak di bawah).")
+                    if hasil.kode_saran.replace("?", ""):
+                        st.caption(f"Tebakan sistem (belum yakin): **{hasil.kode_saran}** ('?' = tidak terbaca).")
                     st.image(hasil.strips[0], caption="Kotak kode siswa")
 
                 # --- langkah 1: kode siswa + ringkasan (diisi setelah tabel diedit)
@@ -222,19 +233,40 @@ with tab2:
                     detail = res[["no", "soal", "kunci", "jawaban", "hasil"]].copy()
                     detail["hasil"] = detail["hasil"].map(IKON)
                     st.dataframe(detail, hide_index=True, use_container_width=True)
-                final[fid] = (kode or f.name, res)
+                kode = kode.strip()
+                if kode:
+                    final[fid] = (kode, res)
+                else:
+                    st.warning("Isi kode siswa agar lembar ini masuk ke dasbor. Nama berkas tidak dipakai sebagai kode.")
+                    tanpa_kode.append(f.name)
+
+    # satu kode siswa = satu lembar: bila ada unggahan ganda, yang terakhir diunggah yang dihitung
+    unik = {}
+    nama_terpakai = {}
+    ganda = {}
+    for fid_, (k_, res_) in final.items():
+        if k_ in unik:
+            ganda.setdefault(k_, [nama_terpakai[k_]]).append(fid_.split("|")[0])
+        unik[k_] = res_
+        nama_terpakai[k_] = fid_.split("|")[0]
+    for k_, daftar in ganda.items():
+        st.warning(f"Kode siswa {k_} dipakai oleh {len(daftar)} lembar. Hanya lembar terakhir "
+                   f"({daftar[-1]}) yang dihitung di dasbor. Periksa apakah ada kode yang salah ketik "
+                   "atau foto yang terunggah dua kali.")
 st.session_state["final"] = final
 
 # ---------------------------------------------------------------- 3. dasbor
 with tab3:
-    if not final:
-        st.info("Belum ada lembar yang dinilai. Unggah foto di tab 2.")
+    if tanpa_kode:
+        st.warning(f"{len(tanpa_kode)} lembar belum diisi kode siswanya dan belum dihitung di dasbor.")
+    if not unik:
+        st.info("Belum ada lembar yang dinilai. Unggah foto di tab 2 dan isi kode siswa.")
     else:
         import altair as alt
 
         batas = st.number_input("Batas remedial (skor di bawah ini ditandai)", 0, 100, 60, step=5)
-        ringkas = pd.DataFrame([{"siswa": str(k), "skor": skor(r)} for k, r in final.values()])
-        gabung = pd.concat([r.assign(kode_siswa=k) for k, r in final.values()], ignore_index=True)
+        ringkas = pd.DataFrame([{"siswa": str(k), "skor": skor(r)} for k, r in unik.items()])
+        gabung = pd.concat([r.assign(kode_siswa=k) for k, r in unik.items()], ignore_index=True)
         n_salah = int((gabung["hasil"] == "salah").sum())
         n_tunggu = int((gabung["hasil"] == "menunggu guru").sum())
 
